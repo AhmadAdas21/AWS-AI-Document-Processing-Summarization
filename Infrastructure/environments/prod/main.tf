@@ -54,6 +54,7 @@ module "upload_api" {
   jwt_audience              = module.auth[*].client_id
   cors_allowed_origins      = var.cors_allowed_origins
   log_retention_days        = var.log_retention_days
+  enable_tracing            = var.enable_tracing
 }
 
 # ---------------------------------------------------------------------------
@@ -96,6 +97,7 @@ module "upload_consumer" {
   timeout_seconds     = var.upload_consumer_timeout_seconds
   maximum_concurrency = var.upload_consumer_max_concurrency
   log_retention_days  = var.log_retention_days
+  enable_tracing      = var.enable_tracing
 }
 
 # ---------------------------------------------------------------------------
@@ -139,6 +141,7 @@ module "document_processing" {
 
   log_retention_days = var.log_retention_days
   alarm_actions      = var.alarm_actions
+  enable_tracing     = var.enable_tracing
 }
 
 # ---------------------------------------------------------------------------
@@ -163,6 +166,7 @@ module "workflow" {
   notification_emails = var.notification_emails
   log_retention_days  = var.log_retention_days
   alarm_actions       = var.alarm_actions
+  enable_tracing      = var.enable_tracing
 }
 
 # GET/DELETE /documents/{document_id}, GET .../summary, POST .../retry.
@@ -193,4 +197,40 @@ module "documents_api" {
   state_machine_name = one(module.workflow[*].state_machine_name)
 
   log_retention_days = var.log_retention_days
+  enable_tracing     = var.enable_tracing
+}
+
+# ---------------------------------------------------------------------------
+# Phase 5: observability
+# ---------------------------------------------------------------------------
+
+# Follows the enable_* switches: parts that are not deployed are left out.
+module "dashboard" {
+  source = "../../modules/dashboard"
+  count  = var.enable_dashboard ? 1 : 0
+
+  name_prefix       = local.name_prefix
+  api_id            = module.upload_api.api_id
+  queue_name        = module.upload_queue.queue_name
+  dlq_name          = module.upload_queue.dlq_name
+  table_name        = module.document_table.table_name
+  state_machine_arn = one(module.workflow[*].state_machine_arn)
+
+  api_functions = merge(
+    { upload-url = module.upload_api.function_name },
+    module.documents_api[*].function_names...
+  )
+  pipeline_functions = merge(concat(
+    [for consumer in module.upload_consumer : { upload-consumer = consumer.function_name }],
+    [for processing in module.document_processing : {
+      extract-text = processing.extract_function_name
+      summarize    = processing.summarize_function_name
+    }],
+  )...)
+
+  alarm_arns = concat(
+    module.upload_queue.alarm_arns,
+    flatten(module.document_processing[*].alarm_arns),
+    flatten(module.workflow[*].alarm_arns),
+  )
 }

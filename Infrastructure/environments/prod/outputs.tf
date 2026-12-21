@@ -77,3 +77,8 @@ output "cognito_client_id" {
   description = "Cognito app client ID (null unless api_authorization_type = JWT)"
   value       = one(module.auth[*].client_id)
 }
+
+output "dashboard_url" {
+  description = "Console link to the CloudWatch dashboard (null while disabled)"
+  value       = one(module.dashboard[*].dashboard_url)
+}

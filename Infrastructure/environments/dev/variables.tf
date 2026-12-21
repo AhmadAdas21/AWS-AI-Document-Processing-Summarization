@@ -147,3 +147,15 @@ variable "notification_emails" {
   type        = list(string)
   default     = []
 }
+
+variable "enable_tracing" {
+  description = "Record AWS X-Ray traces for the Lambda functions and the workflow"
+  type        = bool
+  default     = true
+}
+
+variable "enable_dashboard" {
+  description = "Create the CloudWatch dashboard"
+  type        = bool
+  default     = true
+}

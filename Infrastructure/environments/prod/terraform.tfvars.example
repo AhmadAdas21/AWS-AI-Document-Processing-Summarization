@@ -17,3 +17,5 @@
 # enable_documents_api             = true   # after writing the four route handlers
 # notification_emails              = ["you@example.com"]
 # cognito_allow_password_auth      = true
+# enable_tracing                   = true
+# enable_dashboard                 = true
