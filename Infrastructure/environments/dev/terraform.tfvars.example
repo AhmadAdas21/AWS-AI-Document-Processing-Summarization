@@ -1,0 +1,7 @@
+# Optional overrides. Copy to terraform.tfvars (git-ignored) and adjust.
+# aws_region                = "eu-central-1"
+# max_upload_bytes          = 20971520
+# upload_url_expiry_seconds = 900
+# upload_retention_days     = 30
+# cors_allowed_origins      = ["http://localhost:3000"]
+# api_authorization_type    = "AWS_IAM"

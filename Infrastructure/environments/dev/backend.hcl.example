@@ -1,0 +1,4 @@
+# Copy to backend.hcl (git-ignored) and run:
+#   terraform init -backend-config=backend.hcl
+# The value is the bootstrap output: terraform -chdir=../../bootstrap output -raw state_bucket_name
+bucket = "ai-doc-processing-tfstate-REPLACE_ME"
