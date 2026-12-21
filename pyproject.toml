@@ -1,0 +1,25 @@
+[project]
+name = "doc-processing"
+version = "0.1.0"
+description = "Event-driven AWS serverless API for document processing and AI summarization"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+# boto3 is provided by the AWS Lambda Python runtime; it is listed here for local use.
+dependencies = ["boto3>=1.35"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]
