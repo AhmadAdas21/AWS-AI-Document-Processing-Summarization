@@ -9,7 +9,7 @@ A scalable, event-driven AWS serverless API for automated document ingestion, pr
 
 The project is designed to accept documents through secure uploads, process them asynchronously, generate concise AI summaries, track every job throughout its lifecycle, and notify clients when results are ready.
 
-> **Project status:** Active development. Phase 1 (secure document ingestion) is implemented: the upload-URL Lambda, validation rules, DynamoDB job records, unit tests, and Terraform for the `dev` and `prod` environments. The infrastructure for Phases 2 to 4 is in place: S3 events → SQS with a dead-letter queue and a consumer Lambda; text extraction and summarization with Claude on Amazon Bedrock; and a Step Functions workflow, the document API routes, Cognito authentication, and SNS notifications. The handler code for these phases is in progress.
+> **Project status:** Active development. Phase 1 (secure document ingestion) is implemented: the upload-URL Lambda, validation rules, DynamoDB job records, unit tests, and Terraform for the `dev` and `prod` environments. The infrastructure for Phases 2 to 4 is in place: S3 events → SQS with a dead-letter queue and a consumer Lambda; text extraction and summarization with Claude on Amazon Bedrock; and a Step Functions workflow, the document API routes, Cognito authentication, and SNS notifications. AWS X-Ray tracing and a CloudWatch dashboard are also in place. The handler code for these phases is in progress.
 
 ## Table of Contents
 
@@ -85,7 +85,7 @@ flowchart TD
 | Result retrieval API | Allow clients to retrieve processing metadata and generated summaries | In progress |
 | Failure isolation | Use retries, timeouts, dead-letter queues, and structured error records | In progress |
 | Notifications | Notify users or downstream systems when processing succeeds or fails | In progress |
-| Observability | Add centralized logs, metrics, alarms, correlation IDs, and workflow tracing | Planned |
+| Observability | Add centralized logs, metrics, alarms, correlation IDs, and workflow tracing | In progress |
 | File validation | Enforce supported file types, size limits, metadata validation, and safe object keys | Done |
 | Idempotent processing | Prevent duplicate uploads or repeated events from creating duplicate work | Planned |
 | Infrastructure as Code | Provision repeatable `dev` and `prod` environments with Terraform and S3 remote state | In progress |
@@ -184,7 +184,7 @@ Errors use one schema:
 | AI | Claude on Amazon Bedrock (`bedrock-mantle` endpoint) | Document summarization |
 | Notifications | Amazon SNS | Completion and failure notifications |
 | Authentication | AWS IAM (SigV4) or Amazon Cognito (JWT) | API access control |
-| Monitoring | Amazon CloudWatch | Logs, metrics, dashboards, and alarms |
+| Monitoring | Amazon CloudWatch, AWS X-Ray | Logs, metrics, dashboards, alarms, and traces |
 | Security | AWS IAM, S3 encryption | Least-privilege access and data protection |
 | Automation | Terraform; GitHub Actions | Infrastructure provisioning and CI/CD |
 
@@ -214,7 +214,8 @@ Errors use one schema:
 │   │   ├── python_layer/          # Lambda layer for third-party dependencies
 │   │   ├── workflow/              # Step Functions state machine, SNS events topic, alarms
 │   │   ├── documents_api/         # Status, summary, retry and delete routes (one Lambda each)
-│   │   └── auth/                  # Cognito user pool and app client for the JWT authorizer
+│   │   ├── auth/                  # Cognito user pool and app client for the JWT authorizer
+│   │   └── dashboard/             # CloudWatch dashboard for the API, queue, workflow and functions
 │   └── environments/
 │       ├── dev/
 │       └── prod/
@@ -279,7 +280,8 @@ Errors use one schema:
 - [ ] Define all cloud resources with Infrastructure as Code.
 - [ ] Add unit, integration, and end-to-end tests.
 - [ ] Configure GitHub Actions for validation and deployment.
-- [ ] Add CloudWatch dashboards, alarms, and tracing.
+- [x] Add a CloudWatch dashboard, alarms, and X-Ray tracing for the Lambda functions and the workflow.
+- [ ] Instrument the handlers so that traces include their DynamoDB, S3, and Bedrock calls.
 - [ ] Add encryption, retention policies, backups, and lifecycle rules.
 - [ ] Run security, load, resilience, and cost tests.
 - [ ] Publish architecture decisions, deployment instructions, and API documentation.
@@ -507,6 +509,27 @@ curl -H "Authorization: Bearer $TOKEN" "$(terraform output -raw api_endpoint)/do
 ```
 
 With JWT, a handler can read the caller's identity from `event["requestContext"]["authorizer"]["jwt"]["claims"]["sub"]`. Store it on the document record to enforce per-user ownership. When `cors_allowed_origins` is set, it applies to both the API and the bucket.
+
+### Tracing and dashboard (Phase 5)
+
+Both are **enabled by default** and need no handler changes. Turn them off with `enable_tracing = false` or `enable_dashboard = false`.
+
+**Dashboard.** `<prefix>-overview` shows the API, the upload queue, the Lambda functions, DynamoDB, the state of every alarm, and the latest errors from the function logs. Rows for the workflow and the pipeline functions appear once those features are enabled. To get its link:
+
+```bash
+terraform output -raw dashboard_url
+```
+
+To see which document an error belongs to, log it with `extra={"document_id": ..., "request_id": ...}`, as `upload_url.py` does. The "Latest errors" table reads those two fields.
+
+**Tracing.** Every Lambda function and the Step Functions workflow send traces to AWS X-Ray. View them in the CloudWatch console, under X-Ray traces. What to expect:
+
+- **One trace per part of the flow.** The upload request and the later processing of the file are separate traces, because S3 event notifications carry no trace context. Use `document_id` in the logs to connect them.
+- **No API Gateway segment.** HTTP APIs do not support X-Ray, so an API trace starts at the Lambda function.
+- **No DynamoDB, S3, or Bedrock calls from the handlers yet.** These appear only after the handler code is instrumented. Use OpenTelemetry for this: the X-Ray SDK has been in maintenance mode since February 2026.
+- **Not every request is traced.** Lambda samples 1 request per second plus 5% of the rest, and this rate can't be changed.
+
+**Cost.** The CloudWatch free tier covers 3 dashboards of up to 50 metrics each, and 100,000 recorded traces a month. With every feature enabled, this dashboard uses 50 metrics, so adding one more goes over that limit. The "Latest errors" table runs a Logs Insights query whenever the dashboard loads or refreshes, and the data it scans counts toward CloudWatch Logs usage.
 
 ## Testing Strategy
 
