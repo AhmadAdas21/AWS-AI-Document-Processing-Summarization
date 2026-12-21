@@ -9,7 +9,7 @@ A scalable, event-driven AWS serverless API for automated document ingestion, pr
 
 The project is designed to accept documents through secure uploads, process them asynchronously, generate concise AI summaries, track every job throughout its lifecycle, and notify clients when results are ready.
 
-> **Project status:** Active development. Phase 1 (secure document ingestion) is implemented: the upload-URL Lambda, validation rules, DynamoDB job records, unit tests, and Terraform for the `dev` and `prod` environments. The Phase 2 infrastructure is in place (S3 events → SQS with a dead-letter queue and a consumer Lambda); the consumer's handler code is in progress.
+> **Project status:** Active development. Phase 1 (secure document ingestion) is implemented: the upload-URL Lambda, validation rules, DynamoDB job records, unit tests, and Terraform for the `dev` and `prod` environments. The infrastructure for Phase 2 (S3 events → SQS with a dead-letter queue and a consumer Lambda) and Phase 3 (text extraction and summarization with Claude on Amazon Bedrock) is in place. The handler code for both phases is in progress.
 
 ## Table of Contents
 
@@ -80,7 +80,7 @@ flowchart TD
 | Secure direct uploads | Generate short-lived S3 pre-signed POST URLs so clients can upload without AWS credentials | Done |
 | Asynchronous processing | Move document jobs through SQS instead of holding an HTTP connection open | In progress |
 | Workflow orchestration | Coordinate validation, extraction, summarization, persistence, and notifications with Step Functions | Planned |
-| AI-powered summarization | Produce concise summaries from extracted document text using an AI model | Planned |
+| AI-powered summarization | Produce concise summaries from extracted document text with Claude on Amazon Bedrock | In progress |
 | Job status tracking | Store states such as `PENDING_UPLOAD`, `UPLOADED`, `QUEUED`, `PROCESSING`, `COMPLETED`, and `FAILED` in DynamoDB | In progress |
 | Result retrieval API | Allow clients to retrieve processing metadata and generated summaries | Planned |
 | Failure isolation | Use retries, timeouts, dead-letter queues, and structured error records | In progress |
@@ -181,7 +181,7 @@ Errors use one schema:
 | Messaging | Amazon SQS | Reliable buffering and workload decoupling |
 | Orchestration | AWS Step Functions | Multi-step workflow coordination and retries |
 | Database | Amazon DynamoDB | Job state, metadata, summaries, and error details |
-| AI | Amazon Bedrock or a pluggable model provider | Document summarization |
+| AI | Claude on Amazon Bedrock (`bedrock-mantle` endpoint) | Document summarization |
 | Notifications | Amazon SNS / Amazon SES | Completion and failure notifications |
 | Monitoring | Amazon CloudWatch | Logs, metrics, dashboards, and alarms |
 | Security | AWS IAM, S3 encryption | Least-privilege access and data protection |
@@ -208,10 +208,13 @@ Errors use one schema:
 │   │   ├── document_table/        # DynamoDB documents table
 │   │   ├── upload_api/            # HTTP API, upload Lambda, IAM role, log groups
 │   │   ├── upload_queue/          # S3 → SQS notification, dead-letter queue, DLQ alarm
-│   │   └── upload_consumer/       # SQS consumer Lambda, IAM role, event source mapping
+│   │   ├── upload_consumer/       # SQS consumer Lambda, IAM role, event source mapping
+│   │   ├── document_processing/   # extract-text and summarize Lambdas, Bedrock access, error alarms
+│   │   └── python_layer/          # Lambda layer for third-party dependencies
 │   └── environments/
 │       ├── dev/
 │       └── prod/
+├── scripts/build_lambda_layer.py  # Builds the dependencies layer for Linux arm64
 ├── pyproject.toml                 # pytest and ruff configuration
 └── requirements-dev.txt
 ```
@@ -248,6 +251,8 @@ Errors use one schema:
 
 ### Phase 3 — Extraction and AI Summarization
 
+- [x] Provision the extraction and summarization Lambdas, a dependencies layer, Bedrock (Claude) access, and error alarms.
+- [x] Add lifecycle rules for extracted text and summaries.
 - [ ] Extract text from supported document formats.
 - [ ] Integrate the selected AI summarization provider.
 - [ ] Support chunking and summary aggregation for large documents.
@@ -376,7 +381,7 @@ The document record is now in the DynamoDB table (`terraform output documents_ta
 
 | Setting | dev | prod |
 |---|---|---|
-| Uploaded documents expire | after 30 days | never |
+| Uploads, extracted text and summaries expire (`document_retention_days`) | after 30 days | never |
 | DynamoDB point-in-time recovery and deletion protection | off | on |
 | Bucket `force_destroy` | on | off |
 | Log retention | 7 days | 90 days |
@@ -406,6 +411,42 @@ Contract for the handler:
 | Environment | `DOCUMENTS_BUCKET`, `DOCUMENTS_TABLE`, `UPLOAD_PREFIX` |
 | IAM permissions | `dynamodb:GetItem` and `dynamodb:UpdateItem` on the documents table; `s3:GetObject` (and so `HeadObject`) on `uploads/*` |
 | Delivery | At least once: the same event can arrive more than once, so processing must be idempotent |
+
+### Text extraction and summarization (Phase 3)
+
+Two Lambda functions handle Phase 3, and in Phase 4 AWS Step Functions will invoke them. Until then, you can invoke them by hand, for example with `aws lambda invoke`. Both are **disabled by default** (`enable_document_processing = false`) until their handlers exist.
+
+```text
+uploads/<id>/source.*  --extract-text-->  extracted/<id>/...
+extracted/<id>/...     --summarize----->  summaries/<id>/...  (and the DynamoDB record)
+```
+
+| Item | `extract-text` | `summarize` |
+|---|---|---|
+| Handler | `doc_processing.handlers.extract_text.handler` | `doc_processing.handlers.summarize.handler` |
+| Timeout / memory | 120 s / 1024 MB | 300 s / 512 MB |
+| Reads | `s3:GetObject` on `uploads/*` | `s3:GetObject` on `extracted/*` |
+| Writes | `s3:PutObject` on `extracted/*` | `s3:PutObject` on `summaries/*` |
+| DynamoDB | `GetItem` and `UpdateItem` | `GetItem` and `UpdateItem` |
+| AI | none | `bedrock-mantle:CreateInference` (Claude in Amazon Bedrock) |
+| Environment | `DOCUMENTS_BUCKET`, `DOCUMENTS_TABLE`, `UPLOAD_PREFIX`, `EXTRACTED_PREFIX`, `SUMMARIES_PREFIX` | Same as `extract-text`, plus `BEDROCK_MODEL_ID` and `SUMMARY_MAX_OUTPUT_TOKENS` |
+| Alarm | Any error in 5 minutes | Any error in 5 minutes |
+
+**Claude on Amazon Bedrock.** The summarizer calls Claude through the Messages API on the `bedrock-mantle` endpoint, `https://bedrock-mantle.<region>.api.aws/anthropic/v1/messages`. The model is set by `bedrock_model_id` (default `anthropic.claude-opus-5-5`; other IDs include `anthropic.claude-sonnet-5-5` and `anthropic.claude-haiku-5-5`). Before the first call, check in the AWS console (Amazon Bedrock → Model access) that the account has access to the chosen model in `eu-central-1`. The IAM policy allows the `bedrock-mantle` endpoint only, not `bedrock-runtime`.
+
+**Third-party dependencies (Lambda layer).** Libraries such as PDF and DOCX parsers and the Anthropic SDK go in a Lambda layer:
+
+1. List the libraries in a requirements file, for example `requirements-lambda.txt`.
+2. Build the layer for Linux arm64. This works from Windows too, because only prebuilt wheels are used:
+
+   ```bash
+   python scripts/build_lambda_layer.py --requirements requirements-lambda.txt \
+     --output Infrastructure/environments/dev/.build/processing_layer
+   ```
+
+3. Set `enable_processing_layer = true`, then `enable_document_processing = true`, and run `terraform apply`.
+
+Rebuild the layer whenever the requirements change; Terraform publishes a new layer version when the content changes.
 
 ## Testing Strategy
 
