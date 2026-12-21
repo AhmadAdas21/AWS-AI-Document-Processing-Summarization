@@ -51,3 +51,39 @@ variable "log_retention_days" {
   type        = number
   default     = 7
 }
+
+variable "enable_upload_consumer" {
+  description = "Deploy the SQS consumer Lambda (requires its handler to exist in src/)"
+  type        = bool
+  default     = false
+}
+
+variable "upload_consumer_handler" {
+  description = "Python handler of the upload consumer, as module.path.function"
+  type        = string
+  default     = "doc_processing.handlers.upload_consumer.handler"
+}
+
+variable "upload_consumer_timeout_seconds" {
+  description = "Consumer Lambda timeout; the queue visibility timeout is set to 6x this value"
+  type        = number
+  default     = 30
+}
+
+variable "upload_consumer_max_concurrency" {
+  description = "Maximum concurrent consumer invocations (2-1000)"
+  type        = number
+  default     = 5
+}
+
+variable "upload_events_max_receive_count" {
+  description = "Processing attempts per upload event before it moves to the dead-letter queue"
+  type        = number
+  default     = 5
+}
+
+variable "alarm_actions" {
+  description = "ARNs (e.g. SNS topics) notified by CloudWatch alarms"
+  type        = list(string)
+  default     = []
+}

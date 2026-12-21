@@ -22,3 +22,18 @@ output "upload_function_name" {
   description = "Name of the upload-url Lambda function"
   value       = module.upload_api.function_name
 }
+
+output "upload_queue_url" {
+  description = "URL of the SQS queue that receives S3 upload events"
+  value       = module.upload_queue.queue_url
+}
+
+output "upload_dlq_url" {
+  description = "URL of the dead-letter queue for failed upload events"
+  value       = module.upload_queue.dlq_url
+}
+
+output "upload_consumer_function_name" {
+  description = "Name of the upload consumer Lambda (null while disabled)"
+  value       = one(module.upload_consumer[*].function_name)
+}

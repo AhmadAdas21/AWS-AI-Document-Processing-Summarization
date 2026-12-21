@@ -5,3 +5,8 @@
 # upload_retention_days     = 30
 # cors_allowed_origins      = ["http://localhost:3000"]
 # api_authorization_type    = "AWS_IAM"
+# enable_upload_consumer           = true   # after writing src/doc_processing/handlers/upload_consumer.py
+# upload_consumer_timeout_seconds  = 30
+# upload_consumer_max_concurrency  = 5
+# upload_events_max_receive_count  = 5
+# alarm_actions                    = ["arn:aws:sns:eu-central-1:123456789012:alerts"]
