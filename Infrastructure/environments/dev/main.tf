@@ -1,16 +1,18 @@
 locals {
-  name_prefix   = "${var.project_name}-${var.environment}"
-  upload_prefix = "uploads"
+  name_prefix      = "${var.project_name}-${var.environment}"
+  upload_prefix    = "uploads"
+  extracted_prefix = "extracted"
+  summaries_prefix = "summaries"
 }
 
 module "document_storage" {
   source = "../../modules/document_storage"
 
-  name_prefix           = local.name_prefix
-  upload_prefix         = local.upload_prefix
-  upload_retention_days = var.upload_retention_days
-  cors_allowed_origins  = var.cors_allowed_origins
-  force_destroy         = true
+  name_prefix             = local.name_prefix
+  retention_prefixes      = [local.upload_prefix, local.extracted_prefix, local.summaries_prefix]
+  document_retention_days = var.document_retention_days
+  cors_allowed_origins    = var.cors_allowed_origins
+  force_destroy           = true
 }
 
 module "document_table" {
@@ -79,4 +81,47 @@ module "upload_consumer" {
   timeout_seconds     = var.upload_consumer_timeout_seconds
   maximum_concurrency = var.upload_consumer_max_concurrency
   log_retention_days  = var.log_retention_days
+}
+
+# ---------------------------------------------------------------------------
+# Phase 3: text extraction and AI summarization
+# ---------------------------------------------------------------------------
+
+# Third-party dependencies, built with scripts/build_lambda_layer.py into
+# .build/processing_layer before enabling.
+module "processing_layer" {
+  source = "../../modules/python_layer"
+  count  = var.enable_processing_layer ? 1 : 0
+
+  layer_name          = "${local.name_prefix}-processing-deps"
+  description         = "Dependencies of the extract-text and summarize functions"
+  source_dir          = "${path.root}/.build/processing_layer"
+  package_output_path = "${path.root}/.build/processing_layer.zip"
+}
+
+# Disabled until the handlers exist in src/ (set enable_document_processing = true).
+module "document_processing" {
+  source = "../../modules/document_processing"
+  count  = var.enable_document_processing ? 1 : 0
+
+  name_prefix         = local.name_prefix
+  source_dir          = "${path.root}/../../../src"
+  package_output_path = "${path.root}/.build/document_processing.zip"
+  layer_arns          = module.processing_layer[*].layer_arn
+
+  documents_bucket_name = module.document_storage.bucket_name
+  documents_bucket_arn  = module.document_storage.bucket_arn
+  documents_table_name  = module.document_table.table_name
+  documents_table_arn   = module.document_table.table_arn
+  upload_prefix         = local.upload_prefix
+  extracted_prefix      = local.extracted_prefix
+  summaries_prefix      = local.summaries_prefix
+
+  bedrock_model_id          = var.bedrock_model_id
+  summary_max_output_tokens = var.summary_max_output_tokens
+  extract_timeout_seconds   = var.extract_timeout_seconds
+  summarize_timeout_seconds = var.summarize_timeout_seconds
+
+  log_retention_days = var.log_retention_days
+  alarm_actions      = var.alarm_actions
 }

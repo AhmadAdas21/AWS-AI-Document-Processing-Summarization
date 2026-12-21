@@ -28,8 +28,8 @@ variable "max_upload_bytes" {
   default     = 20971520 # 20 MiB
 }
 
-variable "upload_retention_days" {
-  description = "Delete uploaded documents after this many days; null keeps them forever"
+variable "document_retention_days" {
+  description = "Delete uploads, extracted text and summaries after this many days; null keeps them forever"
   type        = number
   default     = null
 }
@@ -86,4 +86,40 @@ variable "alarm_actions" {
   description = "ARNs (e.g. SNS topics) notified by CloudWatch alarms"
   type        = list(string)
   default     = []
+}
+
+variable "enable_processing_layer" {
+  description = "Create the dependencies layer from .build/processing_layer (build it first)"
+  type        = bool
+  default     = false
+}
+
+variable "enable_document_processing" {
+  description = "Deploy the extract-text and summarize functions (requires their handlers in src/)"
+  type        = bool
+  default     = false
+}
+
+variable "bedrock_model_id" {
+  description = "Claude model ID on Amazon Bedrock (bedrock-mantle endpoint)"
+  type        = string
+  default     = "anthropic.claude-opus-5-5"
+}
+
+variable "summary_max_output_tokens" {
+  description = "Upper bound for tokens generated per summarization request"
+  type        = number
+  default     = 16000
+}
+
+variable "extract_timeout_seconds" {
+  description = "Timeout of the extract-text function"
+  type        = number
+  default     = 120
+}
+
+variable "summarize_timeout_seconds" {
+  description = "Timeout of the summarize function"
+  type        = number
+  default     = 300
 }

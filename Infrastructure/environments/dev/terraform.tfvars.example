@@ -2,7 +2,7 @@
 # aws_region                = "eu-central-1"
 # max_upload_bytes          = 20971520
 # upload_url_expiry_seconds = 900
-# upload_retention_days     = 30
+# document_retention_days   = 30
 # cors_allowed_origins      = ["http://localhost:3000"]
 # api_authorization_type    = "AWS_IAM"
 # enable_upload_consumer           = true   # after writing src/doc_processing/handlers/upload_consumer.py
@@ -10,3 +10,7 @@
 # upload_consumer_max_concurrency  = 5
 # upload_events_max_receive_count  = 5
 # alarm_actions                    = ["arn:aws:sns:eu-central-1:123456789012:alerts"]
+# enable_processing_layer          = true   # after scripts/build_lambda_layer.py
+# enable_document_processing       = true   # after writing extract_text.py and summarize.py
+# bedrock_model_id                 = "anthropic.claude-opus-5-5"
+# summary_max_output_tokens        = 16000

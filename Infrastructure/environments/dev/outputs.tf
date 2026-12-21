@@ -37,3 +37,18 @@ output "upload_consumer_function_name" {
   description = "Name of the upload consumer Lambda (null while disabled)"
   value       = one(module.upload_consumer[*].function_name)
 }
+
+output "processing_layer_arn" {
+  description = "ARN of the dependencies layer (null while disabled)"
+  value       = one(module.processing_layer[*].layer_arn)
+}
+
+output "extract_function_name" {
+  description = "Name of the extract-text Lambda (null while disabled)"
+  value       = one(module.document_processing[*].extract_function_name)
+}
+
+output "summarize_function_name" {
+  description = "Name of the summarize Lambda (null while disabled)"
+  value       = one(module.document_processing[*].summarize_function_name)
+}
