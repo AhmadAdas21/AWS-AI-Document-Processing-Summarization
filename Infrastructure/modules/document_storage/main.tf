@@ -75,19 +75,20 @@ resource "aws_s3_bucket_lifecycle_configuration" "documents" {
     }
   }
 
+  # One expiration rule per prefix (uploads, extracted text, summaries, ...).
   dynamic "rule" {
-    for_each = var.upload_retention_days == null ? [] : [var.upload_retention_days]
+    for_each = var.document_retention_days == null ? [] : var.retention_prefixes
 
     content {
-      id     = "expire-uploaded-documents"
+      id     = "expire-${rule.value}"
       status = "Enabled"
 
       filter {
-        prefix = "${var.upload_prefix}/"
+        prefix = "${rule.value}/"
       }
 
       expiration {
-        days = rule.value
+        days = var.document_retention_days
       }
     }
   }

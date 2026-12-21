@@ -8,14 +8,14 @@ variable "name_prefix" {
   }
 }
 
-variable "upload_prefix" {
-  description = "Key prefix under which client uploads are stored"
-  type        = string
-  default     = "uploads"
+variable "retention_prefixes" {
+  description = "Key prefixes whose objects expire after document_retention_days"
+  type        = list(string)
+  default     = ["uploads"]
 }
 
-variable "upload_retention_days" {
-  description = "Delete uploaded documents after this many days; null keeps them forever"
+variable "document_retention_days" {
+  description = "Delete objects under retention_prefixes after this many days; null keeps them forever"
   type        = number
   default     = null
 }
