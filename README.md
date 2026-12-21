@@ -9,7 +9,7 @@ A scalable, event-driven AWS serverless API for automated document ingestion, pr
 
 The project is designed to accept documents through secure uploads, process them asynchronously, generate concise AI summaries, track every job throughout its lifecycle, and notify clients when results are ready.
 
-> **Project status:** Active development. Phase 1 (secure document ingestion) is implemented: the upload-URL Lambda, validation rules, DynamoDB job records, unit tests, and Terraform for the `dev` and `prod` environments. Event-driven processing (Phase 2) is next.
+> **Project status:** Active development. Phase 1 (secure document ingestion) is implemented: the upload-URL Lambda, validation rules, DynamoDB job records, unit tests, and Terraform for the `dev` and `prod` environments. The Phase 2 infrastructure is in place (S3 events → SQS with a dead-letter queue and a consumer Lambda); the consumer's handler code is in progress.
 
 ## Table of Contents
 
@@ -78,12 +78,12 @@ flowchart TD
 | Feature | Description | Status |
 |---|---|---|
 | Secure direct uploads | Generate short-lived S3 pre-signed POST URLs so clients can upload without AWS credentials | Done |
-| Asynchronous processing | Move document jobs through SQS instead of holding an HTTP connection open | Planned |
+| Asynchronous processing | Move document jobs through SQS instead of holding an HTTP connection open | In progress |
 | Workflow orchestration | Coordinate validation, extraction, summarization, persistence, and notifications with Step Functions | Planned |
 | AI-powered summarization | Produce concise summaries from extracted document text using an AI model | Planned |
 | Job status tracking | Store states such as `PENDING_UPLOAD`, `UPLOADED`, `QUEUED`, `PROCESSING`, `COMPLETED`, and `FAILED` in DynamoDB | In progress |
 | Result retrieval API | Allow clients to retrieve processing metadata and generated summaries | Planned |
-| Failure isolation | Use retries, timeouts, dead-letter queues, and structured error records | Planned |
+| Failure isolation | Use retries, timeouts, dead-letter queues, and structured error records | In progress |
 | Notifications | Notify users or downstream systems when processing succeeds or fails | Planned |
 | Observability | Add centralized logs, metrics, alarms, correlation IDs, and workflow tracing | Planned |
 | File validation | Enforce supported file types, size limits, metadata validation, and safe object keys | Done |
@@ -206,7 +206,9 @@ Errors use one schema:
 │   ├── modules/
 │   │   ├── document_storage/      # Private, encrypted, TLS-only documents bucket
 │   │   ├── document_table/        # DynamoDB documents table
-│   │   └── upload_api/            # HTTP API, upload Lambda, IAM role, log groups
+│   │   ├── upload_api/            # HTTP API, upload Lambda, IAM role, log groups
+│   │   ├── upload_queue/          # S3 → SQS notification, dead-letter queue, DLQ alarm
+│   │   └── upload_consumer/       # SQS consumer Lambda, IAM role, event source mapping
 │   └── environments/
 │       ├── dev/
 │       └── prod/
@@ -237,9 +239,10 @@ Errors use one schema:
 
 ### Phase 2 — Event-Driven Processing
 
-- [ ] Publish S3 upload events to SQS.
+- [x] Publish S3 upload events to SQS.
+- [x] Provision the SQS consumer Lambda (IAM, event source mapping with partial batch failures, concurrency limit).
 - [ ] Implement the SQS consumer and job-state transitions.
-- [ ] Configure retry policies, visibility timeouts, and a dead-letter queue.
+- [x] Configure retry policies, visibility timeouts, and a dead-letter queue (with a CloudWatch alarm).
 - [ ] Make processing idempotent against duplicate S3 and SQS events.
 - [ ] Add structured logs and end-to-end correlation IDs.
 
@@ -379,6 +382,30 @@ The document record is now in the DynamoDB table (`terraform output documents_ta
 | Log retention | 7 days | 90 days |
 
 Override any of these in `terraform.tfvars` (see `terraform.tfvars.example`).
+
+### Upload events and the consumer Lambda (Phase 2)
+
+Every object created under `uploads/` sends an S3 event to the `<prefix>-upload-events` SQS queue. A message that fails processing 5 times moves to `<prefix>-upload-events-dlq`, and a CloudWatch alarm fires as soon as the DLQ is not empty.
+
+The consumer Lambda is **disabled by default** (`enable_upload_consumer = false`) until its handler exists. Until then, events wait in the queue for up to 4 days. To deploy it:
+
+1. Write the handler at `src/doc_processing/handlers/upload_consumer.py` (or set `upload_consumer_handler`).
+2. Set `enable_upload_consumer = true` in `terraform.tfvars`.
+3. Run `terraform apply`.
+
+Contract for the handler:
+
+| Item | Value |
+|---|---|
+| Handler | `doc_processing.handlers.upload_consumer.handler` |
+| Trigger | SQS batches of up to 10 messages; at most 5 concurrent invocations |
+| Message body | An S3 event notification as JSON: `{"Records": [{"eventName": "ObjectCreated:Post", "s3": {"bucket": {"name": ...}, "object": {"key": ..., "size": ...}}}]}`. The object key is URL-encoded |
+| Test message | When the notification is created, S3 sends one `{"Event": "s3:TestEvent", ...}` message, which the handler must ignore |
+| Return value | `{"batchItemFailures": [{"itemIdentifier": "<messageId>"}]}`, listing only the messages that failed. Raising an exception retries the whole batch |
+| Timeout | 30 s (the queue's visibility timeout is 6× this value) |
+| Environment | `DOCUMENTS_BUCKET`, `DOCUMENTS_TABLE`, `UPLOAD_PREFIX` |
+| IAM permissions | `dynamodb:GetItem` and `dynamodb:UpdateItem` on the documents table; `s3:GetObject` (and so `HeadObject`) on `uploads/*` |
+| Delivery | At least once: the same event can arrive more than once, so processing must be idempotent |
 
 ## Testing Strategy
 
