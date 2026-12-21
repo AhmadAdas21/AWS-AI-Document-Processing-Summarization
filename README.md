@@ -9,7 +9,7 @@ A scalable, event-driven AWS serverless API for automated document ingestion, pr
 
 The project is designed to accept documents through secure uploads, process them asynchronously, generate concise AI summaries, track every job throughout its lifecycle, and notify clients when results are ready.
 
-> **Project status:** Active development. Phase 1 (secure document ingestion) is implemented: the upload-URL Lambda, validation rules, DynamoDB job records, unit tests, and Terraform for the `dev` and `prod` environments. The infrastructure for Phase 2 (S3 events → SQS with a dead-letter queue and a consumer Lambda) and Phase 3 (text extraction and summarization with Claude on Amazon Bedrock) is in place. The handler code for both phases is in progress.
+> **Project status:** Active development. Phase 1 (secure document ingestion) is implemented: the upload-URL Lambda, validation rules, DynamoDB job records, unit tests, and Terraform for the `dev` and `prod` environments. The infrastructure for Phases 2 to 4 is in place: S3 events → SQS with a dead-letter queue and a consumer Lambda; text extraction and summarization with Claude on Amazon Bedrock; and a Step Functions workflow, the document API routes, Cognito authentication, and SNS notifications. The handler code for these phases is in progress.
 
 ## Table of Contents
 
@@ -79,12 +79,12 @@ flowchart TD
 |---|---|---|
 | Secure direct uploads | Generate short-lived S3 pre-signed POST URLs so clients can upload without AWS credentials | Done |
 | Asynchronous processing | Move document jobs through SQS instead of holding an HTTP connection open | In progress |
-| Workflow orchestration | Coordinate validation, extraction, summarization, persistence, and notifications with Step Functions | Planned |
+| Workflow orchestration | Coordinate validation, extraction, summarization, persistence, and notifications with Step Functions | In progress |
 | AI-powered summarization | Produce concise summaries from extracted document text with Claude on Amazon Bedrock | In progress |
 | Job status tracking | Store states such as `PENDING_UPLOAD`, `UPLOADED`, `QUEUED`, `PROCESSING`, `COMPLETED`, and `FAILED` in DynamoDB | In progress |
-| Result retrieval API | Allow clients to retrieve processing metadata and generated summaries | Planned |
+| Result retrieval API | Allow clients to retrieve processing metadata and generated summaries | In progress |
 | Failure isolation | Use retries, timeouts, dead-letter queues, and structured error records | In progress |
-| Notifications | Notify users or downstream systems when processing succeeds or fails | Planned |
+| Notifications | Notify users or downstream systems when processing succeeds or fails | In progress |
 | Observability | Add centralized logs, metrics, alarms, correlation IDs, and workflow tracing | Planned |
 | File validation | Enforce supported file types, size limits, metadata validation, and safe object keys | Done |
 | Idempotent processing | Prevent duplicate uploads or repeated events from creating duplicate work | Planned |
@@ -182,7 +182,8 @@ Errors use one schema:
 | Orchestration | AWS Step Functions | Multi-step workflow coordination and retries |
 | Database | Amazon DynamoDB | Job state, metadata, summaries, and error details |
 | AI | Claude on Amazon Bedrock (`bedrock-mantle` endpoint) | Document summarization |
-| Notifications | Amazon SNS / Amazon SES | Completion and failure notifications |
+| Notifications | Amazon SNS | Completion and failure notifications |
+| Authentication | AWS IAM (SigV4) or Amazon Cognito (JWT) | API access control |
 | Monitoring | Amazon CloudWatch | Logs, metrics, dashboards, and alarms |
 | Security | AWS IAM, S3 encryption | Least-privilege access and data protection |
 | Automation | Terraform; GitHub Actions | Infrastructure provisioning and CI/CD |
@@ -210,7 +211,10 @@ Errors use one schema:
 │   │   ├── upload_queue/          # S3 → SQS notification, dead-letter queue, DLQ alarm
 │   │   ├── upload_consumer/       # SQS consumer Lambda, IAM role, event source mapping
 │   │   ├── document_processing/   # extract-text and summarize Lambdas, Bedrock access, error alarms
-│   │   └── python_layer/          # Lambda layer for third-party dependencies
+│   │   ├── python_layer/          # Lambda layer for third-party dependencies
+│   │   ├── workflow/              # Step Functions state machine, SNS events topic, alarms
+│   │   ├── documents_api/         # Status, summary, retry and delete routes (one Lambda each)
+│   │   └── auth/                  # Cognito user pool and app client for the JWT authorizer
 │   └── environments/
 │       ├── dev/
 │       └── prod/
@@ -262,11 +266,13 @@ Errors use one schema:
 
 ### Phase 4 — Orchestration and Public API
 
-- [ ] Model the complete workflow with AWS Step Functions.
+- [x] Model the complete workflow with AWS Step Functions (retries, failure handling, status updates).
+- [x] Provision the document-status, summary, retry and delete routes (one Lambda and IAM role each).
+- [x] Add Cognito authentication with an API Gateway JWT authorizer, alongside IAM authorization, plus CORS.
+- [x] Add completion and failure notifications through SNS.
 - [ ] Implement document-status and summary-retrieval endpoints.
 - [ ] Add consistent API responses and error schemas.
-- [ ] Add authentication, authorization, throttling, and input validation.
-- [ ] Add optional completion and failure notifications through SNS or SES.
+- [ ] Add authorization (per-user document ownership) and input validation for the new routes.
 
 ### Phase 5 — Production Readiness
 
@@ -414,7 +420,7 @@ Contract for the handler:
 
 ### Text extraction and summarization (Phase 3)
 
-Two Lambda functions handle Phase 3, and in Phase 4 AWS Step Functions will invoke them. Until then, you can invoke them by hand, for example with `aws lambda invoke`. Both are **disabled by default** (`enable_document_processing = false`) until their handlers exist.
+Two Lambda functions handle Phase 3, and the Step Functions workflow from Phase 4 invokes them. Both are **disabled by default** (`enable_document_processing = false`) until their handlers exist.
 
 ```text
 uploads/<id>/source.*  --extract-text-->  extracted/<id>/...
@@ -447,6 +453,60 @@ extracted/<id>/...     --summarize----->  summaries/<id>/...  (and the DynamoDB 
 3. Set `enable_processing_layer = true`, then `enable_document_processing = true`, and run `terraform apply`.
 
 Rebuild the layer whenever the requirements change; Terraform publishes a new layer version when the content changes.
+
+### Workflow, document API and authentication (Phase 4)
+
+**Workflow.** The state machine `<prefix>-document-processing` is a Standard workflow. It is created together with the Phase 3 functions (`enable_document_processing = true`).
+
+```text
+MarkProcessing → ExtractText → Summarize → MarkCompleted → NotifyCompleted
+      └─────────────┴─────────────┴──→ MarkFailed → NotifyFailed → DocumentFailed
+```
+
+| Item | Value |
+|---|---|
+| Who starts it | The upload consumer, with `states:StartExecution` and `STATE_MACHINE_ARN` set in its environment. The retry route can also start it |
+| Input | `{"document_id": "<uuid>"}`. Using the document ID as the execution name makes duplicate events harmless: Step Functions rejects a second execution with the same name (`ExecutionAlreadyExists`) |
+| Status updates | The workflow writes them itself, directly to DynamoDB: `PROCESSING` (with `execution_arn` and `processing_attempts`), then `COMPLETED` (`completed_at`) or `FAILED` (`error`, `error_details`) |
+| Payload to `extract-text` | `{"document_id", "execution_id"}` |
+| Payload to `summarize` | `{"document_id", "execution_id", "extract": <what extract-text returned>}` |
+| Retries | Transient Lambda errors are retried up to 6 times. An exception class named **`RetryableError`** (for example, model throttling) is retried up to 3 times with backoff. Any other exception marks the document `FAILED`, and its class name is stored in `error` |
+| Notifications | SNS topic `<prefix>-document-events`, with the message `{"document_id", "status"[, "error"]}` and a `status` message attribute that subscribers can filter on. Add email subscribers with `notification_emails`; each must confirm by email |
+| Logs and alarms | Errors are logged without execution data, so no document content reaches the logs. Alarms fire on failed or timed-out executions |
+
+**Document routes.** These are disabled by default (`enable_documents_api = false`). Each route has its own Lambda function and IAM role:
+
+| Route | Handler | Permissions |
+|---|---|---|
+| `GET /documents/{document_id}` | `doc_processing.handlers.get_document.handler` | `dynamodb:GetItem` |
+| `GET /documents/{document_id}/summary` | `doc_processing.handlers.get_summary.handler` | `dynamodb:GetItem`, `s3:GetObject` on `summaries/*` |
+| `POST /documents/{document_id}/retry` | `doc_processing.handlers.retry_document.handler` | `dynamodb:GetItem` and `UpdateItem`, `states:StartExecution` |
+| `DELETE /documents/{document_id}` | `doc_processing.handlers.delete_document.handler` | `dynamodb:GetItem` and `DeleteItem`; `s3:ListBucket` and `s3:DeleteObject` on the three prefixes; `states:StopExecution` |
+
+The path parameter arrives in `event["pathParameters"]["document_id"]`. All route functions get `DOCUMENTS_BUCKET`, `DOCUMENTS_TABLE`, the three prefixes, and `STATE_MACHINE_ARN`. A retry must use a new execution name, such as `<document_id>-retry-<timestamp>`.
+
+**Authentication.** `api_authorization_type` applies to every route:
+
+| Value | How clients authenticate |
+|---|---|
+| `AWS_IAM` (default) | SigV4-signed requests, as in the `curl` example above |
+| `JWT` | A Cognito token in `Authorization: Bearer <token>`. Setting it creates the user pool and app client |
+| `NONE` | No authentication; use only for local experiments |
+
+With `JWT`, create a user and get a token like this. `USER_PASSWORD_AUTH` is enabled in `dev` only (`cognito_allow_password_auth`):
+
+```bash
+POOL=$(terraform output -raw cognito_user_pool_id)
+CLIENT=$(terraform output -raw cognito_client_id)
+aws cognito-idp admin-create-user --user-pool-id "$POOL" --username you@example.com --message-action SUPPRESS
+aws cognito-idp admin-set-user-password --user-pool-id "$POOL" --username you@example.com --password '<a strong password>' --permanent
+TOKEN=$(aws cognito-idp initiate-auth --client-id "$CLIENT" --auth-flow USER_PASSWORD_AUTH \
+  --auth-parameters USERNAME=you@example.com,PASSWORD='<a strong password>' \
+  --query 'AuthenticationResult.IdToken' --output text)
+curl -H "Authorization: Bearer $TOKEN" "$(terraform output -raw api_endpoint)/documents/<document_id>"
+```
+
+With JWT, a handler can read the caller's identity from `event["requestContext"]["authorizer"]["jwt"]["claims"]["sub"]`. Store it on the document record to enforce per-user ownership. When `cors_allowed_origins` is set, it applies to both the API and the bucket.
 
 ## Testing Strategy
 
