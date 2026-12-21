@@ -62,14 +62,32 @@ variable "max_upload_bytes" {
 }
 
 variable "authorization_type" {
-  description = "Route authorization: AWS_IAM (SigV4-signed requests) or NONE (open endpoint)"
+  description = "Route authorization: AWS_IAM (SigV4-signed requests), JWT (Cognito tokens) or NONE (open endpoint)"
   type        = string
   default     = "AWS_IAM"
 
   validation {
-    condition     = contains(["AWS_IAM", "NONE"], var.authorization_type)
-    error_message = "authorization_type must be AWS_IAM or NONE."
+    condition     = contains(["AWS_IAM", "JWT", "NONE"], var.authorization_type)
+    error_message = "authorization_type must be AWS_IAM, JWT or NONE."
   }
+}
+
+variable "jwt_issuer" {
+  description = "Token issuer URL for the JWT authorizer (required when authorization_type = JWT)"
+  type        = string
+  default     = null
+}
+
+variable "jwt_audience" {
+  description = "Accepted token audiences, e.g. the Cognito app client ID (required when authorization_type = JWT)"
+  type        = list(string)
+  default     = []
+}
+
+variable "cors_allowed_origins" {
+  description = "Browser origins allowed to call the API; empty disables CORS"
+  type        = list(string)
+  default     = []
 }
 
 variable "throttling_burst_limit" {

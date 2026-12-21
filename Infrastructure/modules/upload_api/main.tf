@@ -114,6 +114,40 @@ resource "aws_apigatewayv2_api" "this" {
   name          = local.api_name
   protocol_type = "HTTP"
   description   = "Document processing API"
+
+  # Browser clients; API Gateway answers CORS preflight requests itself.
+  dynamic "cors_configuration" {
+    for_each = length(var.cors_allowed_origins) > 0 ? [1] : []
+
+    content {
+      allow_origins = var.cors_allowed_origins
+      allow_methods = ["GET", "POST", "DELETE", "OPTIONS"]
+      allow_headers = ["authorization", "content-type", "x-amz-date", "x-amz-security-token"]
+      max_age       = 3600
+    }
+  }
+}
+
+# Validates Cognito tokens when authorization_type = "JWT".
+resource "aws_apigatewayv2_authorizer" "jwt" {
+  count = var.authorization_type == "JWT" ? 1 : 0
+
+  api_id           = aws_apigatewayv2_api.this.id
+  name             = "cognito-jwt"
+  authorizer_type  = "JWT"
+  identity_sources = ["$request.header.Authorization"]
+
+  jwt_configuration {
+    issuer   = var.jwt_issuer
+    audience = var.jwt_audience
+  }
+
+  lifecycle {
+    precondition {
+      condition     = var.jwt_issuer != null && length(var.jwt_audience) > 0
+      error_message = "authorization_type JWT requires jwt_issuer and jwt_audience."
+    }
+  }
 }
 
 resource "aws_cloudwatch_log_group" "api_access" {
@@ -162,6 +196,7 @@ resource "aws_apigatewayv2_route" "upload_url" {
   route_key          = local.route_key
   target             = "integrations/${aws_apigatewayv2_integration.upload_url.id}"
   authorization_type = var.authorization_type
+  authorizer_id      = one(aws_apigatewayv2_authorizer.jwt[*].id)
 }
 
 resource "aws_lambda_permission" "api_invoke" {
