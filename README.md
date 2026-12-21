@@ -9,7 +9,7 @@ A scalable, event-driven AWS serverless API for automated document ingestion, pr
 
 The project is designed to accept documents through secure uploads, process them asynchronously, generate concise AI summaries, track every job throughout its lifecycle, and notify clients when results are ready.
 
-> **Project status:** Active development. The repository foundation and initial AWS environment are ready; application code and deployable infrastructure are being added incrementally.
+> **Project status:** Active development. Phase 1 (secure document ingestion) is implemented: the upload-URL Lambda, validation rules, DynamoDB job records, unit tests, and Terraform for the `dev` and `prod` environments. Event-driven processing (Phase 2) is next.
 
 ## Table of Contents
 
@@ -20,6 +20,7 @@ The project is designed to accept documents through secure uploads, process them
 - [Processing Workflow](#processing-workflow)
 - [Planned API](#planned-api)
 - [Technology Stack](#technology-stack)
+- [Project Structure](#project-structure)
 - [Roadmap](#roadmap)
 - [Security](#security)
 - [Getting Started](#getting-started)
@@ -76,25 +77,25 @@ flowchart TD
 
 | Feature | Description | Status |
 |---|---|---|
-| Secure direct uploads | Generate short-lived S3 pre-signed URLs so clients can upload without AWS credentials | In progress |
+| Secure direct uploads | Generate short-lived S3 pre-signed POST URLs so clients can upload without AWS credentials | Done |
 | Asynchronous processing | Move document jobs through SQS instead of holding an HTTP connection open | Planned |
 | Workflow orchestration | Coordinate validation, extraction, summarization, persistence, and notifications with Step Functions | Planned |
 | AI-powered summarization | Produce concise summaries from extracted document text using an AI model | Planned |
-| Job status tracking | Store states such as `UPLOADED`, `QUEUED`, `PROCESSING`, `COMPLETED`, and `FAILED` in DynamoDB | Planned |
+| Job status tracking | Store states such as `PENDING_UPLOAD`, `UPLOADED`, `QUEUED`, `PROCESSING`, `COMPLETED`, and `FAILED` in DynamoDB | In progress |
 | Result retrieval API | Allow clients to retrieve processing metadata and generated summaries | Planned |
 | Failure isolation | Use retries, timeouts, dead-letter queues, and structured error records | Planned |
 | Notifications | Notify users or downstream systems when processing succeeds or fails | Planned |
 | Observability | Add centralized logs, metrics, alarms, correlation IDs, and workflow tracing | Planned |
-| File validation | Enforce supported file types, size limits, metadata validation, and safe object keys | Planned |
+| File validation | Enforce supported file types, size limits, metadata validation, and safe object keys | Done |
 | Idempotent processing | Prevent duplicate uploads or repeated events from creating duplicate work | Planned |
-| Infrastructure as Code | Provision repeatable environments using AWS SAM, CDK, or Terraform | Planned |
+| Infrastructure as Code | Provision repeatable `dev` and `prod` environments with Terraform and S3 remote state | In progress |
 | CI/CD automation | Run tests, security checks, packaging, and controlled deployments through GitHub Actions | Planned |
 
 ## Processing Workflow
 
 1. A client requests an upload URL from the REST API.
 2. API Gateway invokes the upload Lambda function.
-3. The function validates the request, creates a document ID, stores initial metadata, and returns a short-lived S3 pre-signed URL.
+3. The function validates the request, creates a document ID, stores initial metadata, and returns a short-lived S3 pre-signed POST (URL plus form fields).
 4. The client uploads the document directly to the private S3 bucket.
 5. The upload event is delivered to an SQS queue for reliable asynchronous processing.
 6. A Lambda consumer starts the Step Functions state machine.
@@ -114,14 +115,59 @@ The final endpoint names may evolve as the implementation grows.
 | `POST` | `/documents/{document_id}/retry` | Retry an eligible failed job |
 | `DELETE` | `/documents/{document_id}` | Delete a document and its stored metadata, subject to policy |
 
-Example planned upload-url response:
+### `POST /documents/upload-url` (implemented)
+
+Request:
+
+```json
+{
+  "file_name": "report.pdf",
+  "content_type": "application/pdf",
+  "file_size": 482133
+}
+```
+
+| Rule | Value |
+|---|---|
+| Supported types | `.pdf` (`application/pdf`), `.txt` (`text/plain`), `.docx` (`application/vnd.openxmlformats-officedocument.wordprocessingml.document`) |
+| Content type | Must match the file extension |
+| File size | 1 byte up to `MAX_UPLOAD_BYTES` (default 20 MiB); S3 rejects an upload whose size differs from `file_size` |
+| File name | At most 255 characters, with no path separators, control characters, or leading dot. It is stored as metadata only and never used in the S3 key |
+| S3 key | `uploads/{document_id}/source{extension}`, built only from server-generated values |
+
+Response `201 Created`:
 
 ```json
 {
   "document_id": "7d20f0b2-8a86-4eb5-9d21-0f5ec779c1c4",
-  "upload_url": "https://example-bucket.s3.amazonaws.com/...",
-  "expires_in": 900,
-  "status": "PENDING_UPLOAD"
+  "status": "PENDING_UPLOAD",
+  "upload_url": "https://example-bucket.s3.amazonaws.com/",
+  "upload_method": "POST",
+  "upload_fields": {
+    "Content-Type": "application/pdf",
+    "key": "uploads/7d20f0b2-8a86-4eb5-9d21-0f5ec779c1c4/source.pdf",
+    "x-amz-algorithm": "AWS4-HMAC-SHA256",
+    "x-amz-credential": "...",
+    "x-amz-date": "...",
+    "policy": "...",
+    "x-amz-signature": "..."
+  },
+  "expires_in": 900
+}
+```
+
+The client uploads the file with a `multipart/form-data` POST to `upload_url`. It sends every entry of `upload_fields` as a form field, followed by the file in a field named `file`. A POST policy is used instead of a pre-signed PUT so that S3 itself enforces the key, the content type, and the exact file size.
+
+Errors use one schema:
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "Content type 'text/plain' does not match extension '.pdf'; expected 'application/pdf'",
+    "field": "content_type",
+    "request_id": "c6af9ac6-7b61-11e6-9a41-93e8deadbeef"
+  }
 }
 ```
 
@@ -139,7 +185,34 @@ Example planned upload-url response:
 | Notifications | Amazon SNS / Amazon SES | Completion and failure notifications |
 | Monitoring | Amazon CloudWatch | Logs, metrics, dashboards, and alarms |
 | Security | AWS IAM, S3 encryption | Least-privilege access and data protection |
-| Automation | AWS SAM, CDK, or Terraform; GitHub Actions | Infrastructure provisioning and CI/CD |
+| Automation | Terraform; GitHub Actions | Infrastructure provisioning and CI/CD |
+
+## Project Structure
+
+```text
+.
+├── src/doc_processing/            # Lambda code (deployed as one package)
+│   ├── config.py                  # Settings loaded and validated from environment variables
+│   ├── models.py                  # DocumentStatus and DocumentRecord
+│   ├── validation.py              # Upload request validation rules
+│   ├── keys.py                    # Document IDs and collision-safe S3 keys
+│   ├── repository.py              # DynamoDB persistence
+│   ├── storage.py                 # S3 pre-signed POST generation
+│   ├── responses.py               # API responses and error schema
+│   └── handlers/upload_url.py     # POST /documents/upload-url
+├── tests/unit/                    # pytest + moto unit tests
+├── Infrastructure/
+│   ├── bootstrap/                 # S3 bucket for Terraform remote state (apply once)
+│   ├── modules/
+│   │   ├── document_storage/      # Private, encrypted, TLS-only documents bucket
+│   │   ├── document_table/        # DynamoDB documents table
+│   │   └── upload_api/            # HTTP API, upload Lambda, IAM role, log groups
+│   └── environments/
+│       ├── dev/
+│       └── prod/
+├── pyproject.toml                 # pytest and ruff configuration
+└── requirements-dev.txt
+```
 
 ## Roadmap
 
@@ -150,15 +223,17 @@ Example planned upload-url response:
 - [x] Configure the local AWS CLI development profile.
 - [x] Create and validate the initial S3 development bucket.
 - [x] Establish a least-privilege IAM development setup.
+- [x] Bootstrap Terraform remote state (versioned, encrypted, TLS-only S3 bucket with native locking).
 
 ### Phase 1 — Secure Document Ingestion
 
-- [ ] Define the initial project structure and configuration layer.
-- [ ] Implement the pre-signed upload URL Lambda function.
-- [ ] Add document IDs and collision-safe S3 object keys.
-- [ ] Validate file type, extension, size, and request metadata.
-- [ ] Store initial upload records in DynamoDB.
-- [ ] Add unit tests for URL generation and validation rules.
+- [x] Define the initial project structure and configuration layer.
+- [x] Implement the pre-signed upload URL Lambda function.
+- [x] Add document IDs and collision-safe S3 object keys.
+- [x] Validate file type, extension, size, and request metadata.
+- [x] Store initial upload records in DynamoDB.
+- [x] Add unit tests for URL generation and validation rules.
+- [x] Provision the ingestion resources (S3, DynamoDB, Lambda, HTTP API) with Terraform for `dev` and `prod`.
 
 ### Phase 2 — Event-Driven Processing
 
@@ -212,15 +287,15 @@ The project is being designed with the following security principles:
 
 ## Getting Started
 
-The application is not deployable yet. These steps prepare a local development environment for the upcoming implementation.
-
 ### Prerequisites
 
 - An AWS account
 - AWS CLI v2
 - Python 3.12+
+- Terraform 1.16.x
 - Git
 - An AWS CLI profile with development permissions
+- `curl` 7.75+ and `jq`, to call the API from the command line
 
 ### Clone the repository
 
@@ -235,9 +310,75 @@ cd AWS-AI-Document-Processing-Summarization
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
+python -m pip install -r requirements-dev.txt
 ```
 
-Dependency installation and deployment commands will be added when the first Lambda function and Infrastructure as Code template are committed.
+On Windows, activate the environment with `.venv\Scripts\activate` instead.
+
+### Run the checks
+
+```bash
+python -m pytest        # unit tests (AWS is mocked with moto; no account needed)
+ruff check . && ruff format --check .
+```
+
+### Deploy to AWS
+
+All Terraform environments use the region `eu-central-1`. To change it, change `aws_region` in every environment and `region` in every `backend.tf`.
+
+**1. Create the remote-state bucket (once per account):**
+
+```bash
+cd Infrastructure/bootstrap
+terraform init
+terraform apply
+terraform output -raw state_bucket_name
+```
+
+**2. Deploy an environment (`dev` shown; `prod` works the same way):**
+
+```bash
+cd ../environments/dev
+cp backend.hcl.example backend.hcl            # set bucket = the name printed in step 1
+terraform init -backend-config=backend.hcl
+terraform plan -out=tfplan
+terraform apply tfplan
+```
+
+Terraform packages `src/` into the Lambda zip itself, so it needs no separate build step.
+
+**3. Request an upload URL and upload a document:**
+
+The route uses `AWS_IAM` authorization by default, so requests must be SigV4-signed. The caller also needs the `execute-api:Invoke` permission on the API.
+
+```bash
+eval "$(aws configure export-credentials --format env)"   # add --profile <name> if needed
+
+RESPONSE=$(curl -s --aws-sigv4 "aws:amz:eu-central-1:execute-api" \
+  --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" \
+  ${AWS_SESSION_TOKEN:+-H "x-amz-security-token: $AWS_SESSION_TOKEN"} \
+  -H "Content-Type: application/json" \
+  -d "{\"file_name\":\"report.pdf\",\"content_type\":\"application/pdf\",\"file_size\":$(wc -c < report.pdf)}" \
+  "$(terraform output -raw upload_url_endpoint)")
+echo "$RESPONSE" | jq .
+
+FORM=()
+while IFS= read -r field; do FORM+=(--form-string "$field"); done \
+  < <(echo "$RESPONSE" | jq -r '.upload_fields | to_entries[] | "\(.key)=\(.value)"')
+curl -s -o /dev/null -w "%{http_code}\n" "${FORM[@]}" -F "file=@report.pdf" \
+  "$(echo "$RESPONSE" | jq -r .upload_url)"     # 204 means the upload succeeded
+```
+
+The document record is now in the DynamoDB table (`terraform output documents_table_name`) with status `PENDING_UPLOAD`.
+
+| Setting | dev | prod |
+|---|---|---|
+| Uploaded documents expire | after 30 days | never |
+| DynamoDB point-in-time recovery and deletion protection | off | on |
+| Bucket `force_destroy` | on | off |
+| Log retention | 7 days | 90 days |
+
+Override any of these in `terraform.tfvars` (see `terraform.tfvars.example`).
 
 ## Testing Strategy
 
