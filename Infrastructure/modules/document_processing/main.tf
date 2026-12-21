@@ -81,6 +81,17 @@ data "aws_iam_policy_document" "extract" {
     actions   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
     resources = [var.documents_table_arn]
   }
+
+  # X-Ray actions do not support resource-level permissions.
+  dynamic "statement" {
+    for_each = var.enable_tracing ? [1] : []
+
+    content {
+      sid       = "WriteTraces"
+      actions   = ["xray:PutTraceSegments", "xray:PutTelemetryRecords"]
+      resources = ["*"]
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "extract" {
@@ -104,6 +115,10 @@ resource "aws_lambda_function" "extract" {
 
   environment {
     variables = local.common_environment
+  }
+
+  tracing_config {
+    mode = var.enable_tracing ? "Active" : "PassThrough"
   }
 
   logging_config {
@@ -165,6 +180,17 @@ data "aws_iam_policy_document" "summarize" {
     actions   = ["bedrock-mantle:CreateInference"]
     resources = ["arn:aws:bedrock-mantle:${local.region}:${local.account_id}:project/*"]
   }
+
+  # X-Ray actions do not support resource-level permissions.
+  dynamic "statement" {
+    for_each = var.enable_tracing ? [1] : []
+
+    content {
+      sid       = "WriteTraces"
+      actions   = ["xray:PutTraceSegments", "xray:PutTelemetryRecords"]
+      resources = ["*"]
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "summarize" {
@@ -191,6 +217,10 @@ resource "aws_lambda_function" "summarize" {
       BEDROCK_MODEL_ID          = var.bedrock_model_id
       SUMMARY_MAX_OUTPUT_TOKENS = tostring(var.summary_max_output_tokens)
     })
+  }
+
+  tracing_config {
+    mode = var.enable_tracing ? "Active" : "PassThrough"
   }
 
   logging_config {

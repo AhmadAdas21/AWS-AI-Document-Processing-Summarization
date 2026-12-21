@@ -57,6 +57,17 @@ data "aws_iam_policy_document" "lambda" {
     actions   = ["s3:PutObject"]
     resources = ["${var.documents_bucket_arn}/${var.upload_prefix}/*"]
   }
+
+  # X-Ray actions do not support resource-level permissions.
+  dynamic "statement" {
+    for_each = var.enable_tracing ? [1] : []
+
+    content {
+      sid       = "WriteTraces"
+      actions   = ["xray:PutTraceSegments", "xray:PutTelemetryRecords"]
+      resources = ["*"]
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "lambda" {
@@ -94,6 +105,10 @@ resource "aws_lambda_function" "upload_url" {
       UPLOAD_URL_EXPIRY_SECONDS = tostring(var.upload_url_expiry_seconds)
       MAX_UPLOAD_BYTES          = tostring(var.max_upload_bytes)
     }
+  }
+
+  tracing_config {
+    mode = var.enable_tracing ? "Active" : "PassThrough"
   }
 
   logging_config {

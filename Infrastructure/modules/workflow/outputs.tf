@@ -12,3 +12,8 @@ output "document_events_topic_arn" {
   description = "ARN of the SNS topic that receives completion and failure events"
   value       = aws_sns_topic.document_events.arn
 }
+
+output "alarm_arns" {
+  description = "ARNs of the CloudWatch alarms created by this module"
+  value       = [for alarm in aws_cloudwatch_metric_alarm.executions : alarm.arn]
+}

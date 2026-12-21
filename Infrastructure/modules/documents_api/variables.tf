@@ -101,3 +101,9 @@ variable "log_retention_days" {
   type        = number
   default     = 14
 }
+
+variable "enable_tracing" {
+  description = "Record AWS X-Ray traces"
+  type        = bool
+  default     = true
+}

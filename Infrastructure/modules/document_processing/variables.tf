@@ -132,3 +132,9 @@ variable "alarm_actions" {
   type        = list(string)
   default     = []
 }
+
+variable "enable_tracing" {
+  description = "Record AWS X-Ray traces"
+  type        = bool
+  default     = true
+}

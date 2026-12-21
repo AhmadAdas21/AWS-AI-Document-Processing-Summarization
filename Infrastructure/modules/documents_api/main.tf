@@ -162,6 +162,17 @@ data "aws_iam_policy_document" "route" {
       }
     }
   }
+
+  # X-Ray actions do not support resource-level permissions.
+  dynamic "statement" {
+    for_each = var.enable_tracing ? [1] : []
+
+    content {
+      sid       = "WriteTraces"
+      actions   = ["xray:PutTraceSegments", "xray:PutTelemetryRecords"]
+      resources = ["*"]
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "route" {
@@ -189,6 +200,10 @@ resource "aws_lambda_function" "route" {
 
   environment {
     variables = local.environment
+  }
+
+  tracing_config {
+    mode = var.enable_tracing ? "Active" : "PassThrough"
   }
 
   logging_config {

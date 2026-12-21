@@ -308,6 +308,22 @@ data "aws_iam_policy_document" "state_machine" {
     ]
     resources = ["*"]
   }
+
+  # X-Ray actions do not support resource-level permissions.
+  dynamic "statement" {
+    for_each = var.enable_tracing ? [1] : []
+
+    content {
+      sid = "WriteTraces"
+      actions = [
+        "xray:PutTraceSegments",
+        "xray:PutTelemetryRecords",
+        "xray:GetSamplingRules",
+        "xray:GetSamplingTargets",
+      ]
+      resources = ["*"]
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "state_machine" {
@@ -331,6 +347,10 @@ resource "aws_sfn_state_machine" "document_processing" {
   type       = "STANDARD"
   role_arn   = aws_iam_role.state_machine.arn
   definition = jsonencode(local.definition)
+
+  tracing_configuration {
+    enabled = var.enable_tracing
+  }
 
   logging_configuration {
     log_destination = "${aws_cloudwatch_log_group.state_machine.arn}:*"
