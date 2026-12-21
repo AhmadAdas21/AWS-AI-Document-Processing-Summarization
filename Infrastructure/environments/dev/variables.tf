@@ -41,7 +41,7 @@ variable "cors_allowed_origins" {
 }
 
 variable "api_authorization_type" {
-  description = "Authorization for API routes: AWS_IAM or NONE"
+  description = "Authorization for API routes: AWS_IAM (SigV4), JWT (Cognito tokens) or NONE"
   type        = string
   default     = "AWS_IAM"
 }
@@ -122,4 +122,28 @@ variable "summarize_timeout_seconds" {
   description = "Timeout of the summarize function"
   type        = number
   default     = 300
+}
+
+variable "cognito_allow_self_signup" {
+  description = "Let anyone create a Cognito account (only used with JWT authorization)"
+  type        = bool
+  default     = false
+}
+
+variable "cognito_allow_password_auth" {
+  description = "Allow USER_PASSWORD_AUTH, e.g. to get tokens from the CLI (only used with JWT authorization)"
+  type        = bool
+  default     = true
+}
+
+variable "enable_documents_api" {
+  description = "Deploy the document status, summary, retry and delete routes (requires their handlers in src/)"
+  type        = bool
+  default     = false
+}
+
+variable "notification_emails" {
+  description = "Email addresses notified when documents complete or fail"
+  type        = list(string)
+  default     = []
 }

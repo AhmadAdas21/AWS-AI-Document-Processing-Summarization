@@ -4,7 +4,7 @@
 # upload_url_expiry_seconds = 900
 # document_retention_days   = 365
 # cors_allowed_origins      = ["https://app.example.com"]
-# api_authorization_type    = "AWS_IAM"
+# api_authorization_type    = "AWS_IAM"   # or "JWT" (Cognito) / "NONE"
 # enable_upload_consumer           = true   # after writing src/doc_processing/handlers/upload_consumer.py
 # upload_consumer_timeout_seconds  = 30
 # upload_consumer_max_concurrency  = 5
@@ -14,3 +14,6 @@
 # enable_document_processing       = true   # after writing extract_text.py and summarize.py
 # bedrock_model_id                 = "anthropic.claude-opus-5-5"
 # summary_max_output_tokens        = 16000
+# enable_documents_api             = true   # after writing the four route handlers
+# notification_emails              = ["you@example.com"]
+# cognito_allow_password_auth      = true

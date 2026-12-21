@@ -52,3 +52,28 @@ output "summarize_function_name" {
   description = "Name of the summarize Lambda (null while disabled)"
   value       = one(module.document_processing[*].summarize_function_name)
 }
+
+output "state_machine_arn" {
+  description = "ARN of the document processing state machine (null while disabled)"
+  value       = one(module.workflow[*].state_machine_arn)
+}
+
+output "document_events_topic_arn" {
+  description = "SNS topic with completion and failure events (null while disabled)"
+  value       = one(module.workflow[*].document_events_topic_arn)
+}
+
+output "documents_api_functions" {
+  description = "Lambda function per document route (null while disabled)"
+  value       = one(module.documents_api[*].function_names)
+}
+
+output "cognito_user_pool_id" {
+  description = "Cognito user pool ID (null unless api_authorization_type = JWT)"
+  value       = one(module.auth[*].user_pool_id)
+}
+
+output "cognito_client_id" {
+  description = "Cognito app client ID (null unless api_authorization_type = JWT)"
+  value       = one(module.auth[*].client_id)
+}

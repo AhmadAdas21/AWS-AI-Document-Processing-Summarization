@@ -23,6 +23,17 @@ module "document_table" {
   deletion_protection    = false
 }
 
+# Phase 4: Cognito users + JWT authorizer, only when api_authorization_type = "JWT".
+module "auth" {
+  source = "../../modules/auth"
+  count  = var.api_authorization_type == "JWT" ? 1 : 0
+
+  name_prefix         = local.name_prefix
+  deletion_protection = false
+  allow_self_signup   = var.cognito_allow_self_signup
+  allow_password_auth = var.cognito_allow_password_auth
+}
+
 module "upload_api" {
   source = "../../modules/upload_api"
 
@@ -39,6 +50,9 @@ module "upload_api" {
   upload_url_expiry_seconds = var.upload_url_expiry_seconds
   max_upload_bytes          = var.max_upload_bytes
   authorization_type        = var.api_authorization_type
+  jwt_issuer                = one(module.auth[*].issuer_url)
+  jwt_audience              = module.auth[*].client_id
+  cors_allowed_origins      = var.cors_allowed_origins
   log_retention_days        = var.log_retention_days
 }
 
@@ -72,6 +86,7 @@ module "upload_consumer" {
   handler             = var.upload_consumer_handler
 
   queue_arn             = module.upload_queue.queue_arn
+  state_machine_arn     = one(module.workflow[*].state_machine_arn)
   documents_bucket_name = module.document_storage.bucket_name
   documents_bucket_arn  = module.document_storage.bucket_arn
   documents_table_name  = module.document_table.table_name
@@ -124,4 +139,58 @@ module "document_processing" {
 
   log_retention_days = var.log_retention_days
   alarm_actions      = var.alarm_actions
+}
+
+# ---------------------------------------------------------------------------
+# Phase 4: orchestration and public API
+# ---------------------------------------------------------------------------
+
+# Step Functions workflow: extract-text -> summarize, status updates, SNS events.
+# Requires the Phase 3 functions, so it follows enable_document_processing.
+module "workflow" {
+  source = "../../modules/workflow"
+  count  = var.enable_document_processing ? 1 : 0
+
+  name_prefix          = local.name_prefix
+  documents_table_name = module.document_table.table_name
+  documents_table_arn  = module.document_table.table_arn
+
+  extract_function_arn      = module.document_processing[0].extract_function_arn
+  summarize_function_arn    = module.document_processing[0].summarize_function_arn
+  extract_timeout_seconds   = var.extract_timeout_seconds
+  summarize_timeout_seconds = var.summarize_timeout_seconds
+
+  notification_emails = var.notification_emails
+  log_retention_days  = var.log_retention_days
+  alarm_actions       = var.alarm_actions
+}
+
+# GET/DELETE /documents/{document_id}, GET .../summary, POST .../retry.
+# Disabled until the handlers exist in src/ (set enable_documents_api = true).
+module "documents_api" {
+  source = "../../modules/documents_api"
+  count  = var.enable_documents_api ? 1 : 0
+
+  name_prefix        = local.name_prefix
+  api_id             = module.upload_api.api_id
+  api_execution_arn  = module.upload_api.api_execution_arn
+  authorization_type = module.upload_api.authorization_type
+  authorizer_id      = module.upload_api.authorizer_id
+
+  source_dir          = "${path.root}/../../../src"
+  package_output_path = "${path.root}/.build/documents_api.zip"
+  layer_arns          = module.processing_layer[*].layer_arn
+
+  documents_bucket_name = module.document_storage.bucket_name
+  documents_bucket_arn  = module.document_storage.bucket_arn
+  documents_table_name  = module.document_table.table_name
+  documents_table_arn   = module.document_table.table_arn
+  upload_prefix         = local.upload_prefix
+  extracted_prefix      = local.extracted_prefix
+  summaries_prefix      = local.summaries_prefix
+
+  state_machine_arn  = one(module.workflow[*].state_machine_arn)
+  state_machine_name = one(module.workflow[*].state_machine_name)
+
+  log_retention_days = var.log_retention_days
 }

@@ -50,6 +50,12 @@ variable "upload_prefix" {
   default     = "uploads"
 }
 
+variable "state_machine_arn" {
+  description = "ARN of the processing state machine the consumer starts (null until it is deployed)"
+  type        = string
+  default     = null
+}
+
 variable "timeout_seconds" {
   description = "Lambda timeout; the queue visibility timeout should be at least 6x this value"
   type        = number

@@ -63,6 +63,17 @@ data "aws_iam_policy_document" "lambda" {
     actions   = ["s3:GetObject"]
     resources = ["${var.documents_bucket_arn}/${var.upload_prefix}/*"]
   }
+
+  # Phase 4: the consumer starts one workflow execution per uploaded document.
+  dynamic "statement" {
+    for_each = var.state_machine_arn == null ? [] : [var.state_machine_arn]
+
+    content {
+      sid       = "StartDocumentProcessing"
+      actions   = ["states:StartExecution"]
+      resources = [statement.value]
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "lambda" {
@@ -93,11 +104,14 @@ resource "aws_lambda_function" "consumer" {
   timeout          = var.timeout_seconds
 
   environment {
-    variables = {
-      DOCUMENTS_BUCKET = var.documents_bucket_name
-      DOCUMENTS_TABLE  = var.documents_table_name
-      UPLOAD_PREFIX    = var.upload_prefix
-    }
+    variables = merge(
+      {
+        DOCUMENTS_BUCKET = var.documents_bucket_name
+        DOCUMENTS_TABLE  = var.documents_table_name
+        UPLOAD_PREFIX    = var.upload_prefix
+      },
+      var.state_machine_arn == null ? {} : { STATE_MACHINE_ARN = var.state_machine_arn },
+    )
   }
 
   logging_config {
