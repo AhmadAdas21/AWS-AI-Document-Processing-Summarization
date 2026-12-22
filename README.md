@@ -9,7 +9,7 @@ A scalable, event-driven AWS serverless API for automated document ingestion, pr
 
 The project is designed to accept documents through secure uploads, process them asynchronously, generate concise AI summaries, track every job throughout its lifecycle, and notify clients when results are ready.
 
-> **Project status:** Active development. Phase 1 (secure document ingestion) is implemented: the upload-URL Lambda, validation rules, DynamoDB job records, unit tests, and Terraform for the `dev` and `prod` environments. The infrastructure for Phases 2 to 4 is in place: S3 events → SQS with a dead-letter queue and a consumer Lambda; text extraction and summarization with Claude on Amazon Bedrock; and a Step Functions workflow, the document API routes, Cognito authentication, and SNS notifications. AWS X-Ray tracing and a CloudWatch dashboard are also in place. The handler code for these phases is in progress.
+> **Project status:** Active development. Phase 1 (secure document ingestion) is implemented: the upload-URL Lambda, validation rules, DynamoDB job records, unit tests, and Terraform for the `dev` and `prod` environments. The infrastructure for Phases 2 to 4 is in place: S3 events → SQS with a dead-letter queue and a consumer Lambda; text extraction and summarization with Claude on Amazon Bedrock; and a Step Functions workflow, the document API routes, Cognito authentication, and SNS notifications. AWS X-Ray tracing, a CloudWatch dashboard, and GitHub Actions CI/CD are also in place. The handler code for these phases is in progress.
 
 ## Table of Contents
 
@@ -89,7 +89,7 @@ flowchart TD
 | File validation | Enforce supported file types, size limits, metadata validation, and safe object keys | Done |
 | Idempotent processing | Prevent duplicate uploads or repeated events from creating duplicate work | Planned |
 | Infrastructure as Code | Provision repeatable `dev` and `prod` environments with Terraform and S3 remote state | In progress |
-| CI/CD automation | Run tests, security checks, packaging, and controlled deployments through GitHub Actions | Planned |
+| CI/CD automation | Run tests, security checks, packaging, and controlled deployments through GitHub Actions | In progress |
 
 ## Processing Workflow
 
@@ -201,9 +201,10 @@ Errors use one schema:
 │   ├── storage.py                 # S3 pre-signed POST generation
 │   ├── responses.py               # API responses and error schema
 │   └── handlers/upload_url.py     # POST /documents/upload-url
+├── .github/                       # GitHub Actions workflows, plan action, Dependabot
 ├── tests/unit/                    # pytest + moto unit tests
 ├── Infrastructure/
-│   ├── bootstrap/                 # S3 bucket for Terraform remote state (apply once)
+│   ├── bootstrap/                 # Remote-state bucket and GitHub Actions roles (apply once)
 │   ├── modules/
 │   │   ├── document_storage/      # Private, encrypted, TLS-only documents bucket
 │   │   ├── document_table/        # DynamoDB documents table
@@ -215,9 +216,10 @@ Errors use one schema:
 │   │   ├── workflow/              # Step Functions state machine, SNS events topic, alarms
 │   │   ├── documents_api/         # Status, summary, retry and delete routes (one Lambda each)
 │   │   ├── auth/                  # Cognito user pool and app client for the JWT authorizer
-│   │   └── dashboard/             # CloudWatch dashboard for the API, queue, workflow and functions
+│   │   ├── dashboard/             # CloudWatch dashboard for the API, queue, workflow and functions
+│   │   └── github_oidc/           # GitHub OIDC provider, plan role, and one deploy role per environment
 │   └── environments/
-│       ├── dev/
+│       ├── dev/                   # tests/ holds Terraform tests with a mocked AWS provider
 │       └── prod/
 ├── scripts/build_lambda_layer.py  # Builds the dependencies layer for Linux arm64
 ├── pyproject.toml                 # pytest and ruff configuration
@@ -279,7 +281,8 @@ Errors use one schema:
 
 - [ ] Define all cloud resources with Infrastructure as Code.
 - [ ] Add unit, integration, and end-to-end tests.
-- [ ] Configure GitHub Actions for validation and deployment.
+- [x] Configure GitHub Actions: checks on every push, plans on pull requests, and deployments to `dev` and then `prod` after approval, with OIDC instead of stored AWS keys.
+- [ ] Add security scanning (Terraform misconfigurations, dependencies, and leaked secrets) to CI.
 - [x] Add a CloudWatch dashboard, alarms, and X-Ray tracing for the Lambda functions and the workflow.
 - [ ] Instrument the handlers so that traces include their DynamoDB, S3, and Bedrock calls.
 - [ ] Add encryption, retention policies, backups, and lifecycle rules.
@@ -295,6 +298,7 @@ The project is being designed with the following security principles:
 - Apply least-privilege IAM roles to every Lambda function and AWS service.
 - Encrypt data at rest and in transit.
 - Never commit credentials, secrets, account IDs, or sensitive configuration.
+- Give CI/CD short-lived AWS credentials through OIDC instead of stored access keys.
 - Validate file metadata and enforce upload limits before processing.
 - Protect public endpoints with authentication, authorization, and throttling.
 - Record security-relevant events without logging document contents or secrets.
@@ -336,6 +340,9 @@ On Windows, activate the environment with `.venv\Scripts\activate` instead.
 ```bash
 python -m pytest        # unit tests (AWS is mocked with moto; no account needed)
 ruff check . && ruff format --check .
+
+# Terraform tests with a mocked AWS provider (no account needed)
+cd Infrastructure/environments/dev && terraform init -backend=false && terraform test
 ```
 
 ### Deploy to AWS
@@ -530,6 +537,74 @@ To see which document an error belongs to, log it with `extra={"document_id": ..
 - **Not every request is traced.** Lambda samples 1 request per second plus 5% of the rest, and this rate can't be changed.
 
 **Cost.** The CloudWatch free tier covers 3 dashboards of up to 50 metrics each, and 100,000 recorded traces a month. With every feature enabled, this dashboard uses 50 metrics, so adding one more goes over that limit. The "Latest errors" table runs a Logs Insights query whenever the dashboard loads or refreshes, and the data it scans counts toward CloudWatch Logs usage.
+
+### CI/CD with GitHub Actions (Phase 5)
+
+| Workflow | Runs on | What it does |
+|---|---|---|
+| `CI` (`ci.yml`) | Every push except to `main`, pull requests from forks, and before every deployment | `ruff`, `pytest`, `terraform fmt`, `validate`, and the mocked `terraform test`. Needs no AWS access |
+| `Terraform plan` (`terraform-plan.yml`) | Pull requests into `main` | Read-only plans of `dev` and `prod`. The list of changes appears in the run summary |
+| `Deploy` (`deploy.yml`) | Pushes to `main`, or started by hand | CI → apply `dev` → plan `prod` → wait for approval → apply `prod` |
+
+GitHub signs in to AWS with OIDC, so the repository holds no AWS keys. Bootstrap creates three roles:
+
+| Role | Who can use it | Permissions |
+|---|---|---|
+| `ai-doc-github-plan` | Pull requests from branches of this repository, and runs on `main` | `ReadOnlyAccess`, without document contents, table items, queue messages, logs, or Cognito users |
+| `ai-doc-github-deploy-dev` | Jobs in the `dev` GitHub environment | `PowerUserAccess`, plus IAM for the `ai-doc-dev-*` roles only. Denied the `prod` state and the `ai-doc-prod-*` resources |
+| `ai-doc-github-deploy-prod` | Jobs in the `prod` GitHub environment | The same, for `prod` |
+
+Neither deploy role can delete the state bucket, change its settings, or delete old state versions.
+
+**One-time setup.** Run these from the repository root with the AWS CLI and `gh` signed in.
+
+1. Create the roles. If the account already has the `token.actions.githubusercontent.com` identity provider, set `create_github_oidc_provider = false` first.
+
+   ```bash
+   cd Infrastructure/bootstrap
+   terraform init && terraform apply
+   ```
+
+2. Store the role ARNs and the state bucket as repository variables. They are not committed, because they contain the account ID.
+
+   ```bash
+   gh variable set TF_STATE_BUCKET --body "$(terraform output -raw state_bucket_name)"
+   gh variable set AWS_PLAN_ROLE_ARN --body "$(terraform output -raw github_plan_role_arn)"
+   ARNS=$(terraform output -json github_deploy_role_arns)
+   gh variable set AWS_DEV_DEPLOY_ROLE_ARN --body "$(echo "$ARNS" | python -c "import json,sys; print(json.load(sys.stdin)['dev'])")"
+   gh variable set AWS_PROD_DEPLOY_ROLE_ARN --body "$(echo "$ARNS" | python -c "import json,sys; print(json.load(sys.stdin)['prod'])")"
+   cd ../..
+   ```
+
+   Set `AWS_REGION` only if you change the region.
+
+3. Store each environment's settings, meaning the contents of its `terraform.tfvars`, as a secret. Without a secret, the workflow uses the variable defaults, which turn every feature switch off.
+
+   ```bash
+   gh secret set DEV_TFVARS < Infrastructure/environments/dev/terraform.tfvars
+   gh secret set PROD_TFVARS < Infrastructure/environments/prod/terraform.tfvars
+   ```
+
+4. Create the GitHub environments. Both deploy only from `main`, and `prod` waits for your approval:
+
+   ```bash
+   for env in dev prod; do
+     if [ "$env" = prod ]; then REVIEWERS="\"reviewers\": [{\"type\": \"User\", \"id\": $(gh api user --jq .id)}],"; else REVIEWERS=""; fi
+     echo "{ $REVIEWERS \"deployment_branch_policy\": {\"protected_branches\": false, \"custom_branch_policies\": true} }" |
+       gh api -X PUT "repos/{owner}/{repo}/environments/$env" --input -
+     gh api -X POST "repos/{owner}/{repo}/environments/$env/deployment-branch-policies" -f name=main -f type=branch
+   done
+   ```
+
+**How a deployment works.** Once a pull request is merged, `Deploy` runs CI and then applies `dev`. Next it plans `prod`, and the `Plan prod` summary lists every resource that will change. The `prod` job then waits for approval (in the run, choose **Review deployments**). After approval, it plans again and stops if the list of changes differs from the one that was reviewed. Only then does it apply.
+
+**Notes.**
+
+- **The logs are public, because the repository is.** The workflows never print plan values or resource IDs. They also mask the account ID and every email address in the tfvars secrets.
+- **Code changes take effect after a merge.** A change to `src/` reaches the Lambda functions through the next `Deploy` run, because Terraform zips `src/` during the plan. The zip gets the same hash on Windows and Linux, so a local apply and a CI apply don't keep updating each other's functions. The first apply after this change still updates every function once.
+- **The layer builds itself.** If `requirements-lambda.txt` exists, the workflow builds the layer before planning.
+- **Both environments share one AWS account.** The deny rules cover named resources, but not API Gateway or Cognito, whose IDs are generated, and a deploy role can still give its own Lambda roles any permission. For full isolation, use a separate account for `prod`.
+- **Pull requests from forks and Dependabot get no AWS access.** They run only the `CI` checks.
 
 ## Testing Strategy
 
