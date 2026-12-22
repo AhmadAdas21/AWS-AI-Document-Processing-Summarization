@@ -1,0 +1,133 @@
+name: Terraform plan
+description: >-
+  Sign in to AWS with OIDC, initialise one environment, save a plan to tfplan
+  and summarise it. Values are never printed, because this repository's logs
+  are public.
+
+inputs:
+  environment:
+    description: Directory under Infrastructure/environments (dev or prod)
+    required: true
+  role-to-assume:
+    description: ARN of the IAM role for this job
+    required: true
+  aws-region:
+    description: AWS region
+    required: false
+    default: eu-central-1
+  state-bucket:
+    description: Name of the Terraform remote-state bucket
+    required: true
+  tfvars:
+    description: Contents of terraform.tfvars; empty means the variable defaults
+    required: false
+    default: ""
+  lock:
+    description: Lock the state while planning; "false" for plans that are never applied
+    required: false
+    default: "true"
+
+outputs:
+  has-changes:
+    description: '"true" when the plan changes resources or outputs'
+    value: ${{ steps.summary.outputs.has-changes }}
+  changes-sha:
+    description: Hash of the list of changes (actions and addresses), to check that a reviewed plan is still current
+    value: ${{ steps.summary.outputs.changes-sha }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check the repository settings
+      shell: bash
+      env:
+        ROLE: ${{ inputs.role-to-assume }}
+        BUCKET: ${{ inputs.state-bucket }}
+      run: |
+        status=0
+        if [ -z "$ROLE" ]; then
+          echo "::error::The AWS role variable for this job is not set. See 'CI/CD with GitHub Actions' in the README."
+          status=1
+        fi
+        if [ -z "$BUCKET" ]; then
+          echo "::error::The repository variable TF_STATE_BUCKET is not set."
+          status=1
+        fi
+        exit "$status"
+
+    - name: Hide email addresses in the logs
+      shell: bash
+      env:
+        TFVARS: ${{ inputs.tfvars }}
+      run: |
+        # Resource addresses contain notification emails, e.g. email["someone@example.com"].
+        grep -oE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' <<<"$TFVARS" | sort -u |
+          while read -r value; do echo "::add-mask::$value"; done || true
+
+    - name: Sign in to AWS
+      uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+      with:
+        role-to-assume: ${{ inputs.role-to-assume }}
+        aws-region: ${{ inputs.aws-region }}
+        role-session-name: github-${{ github.run_id }}
+        mask-aws-account-id: true
+
+    - name: Set up Python
+      if: hashFiles('requirements-lambda.txt') != ''
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.12"
+
+    - name: Build the dependencies layer
+      if: hashFiles('requirements-lambda.txt') != ''
+      shell: bash
+      env:
+        ENVIRONMENT: ${{ inputs.environment }}
+      run: >-
+        python scripts/build_lambda_layer.py
+        --requirements requirements-lambda.txt
+        --output "Infrastructure/environments/${ENVIRONMENT}/.build/processing_layer"
+
+    - name: Set up Terraform
+      uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+      with:
+        terraform_version: 1.16.6
+        terraform_wrapper: false
+
+    - name: Write terraform.tfvars
+      if: inputs.tfvars != ''
+      shell: bash
+      working-directory: Infrastructure/environments/${{ inputs.environment }}
+      env:
+        TFVARS: ${{ inputs.tfvars }}
+      run: printf '%s\n' "$TFVARS" > terraform.tfvars
+
+    - name: Terraform init
+      shell: bash
+      working-directory: Infrastructure/environments/${{ inputs.environment }}
+      env:
+        STATE_BUCKET: ${{ inputs.state-bucket }}
+      run: terraform init -input=false -no-color -backend-config="bucket=${STATE_BUCKET}"
+
+    - name: Terraform plan
+      shell: bash
+      working-directory: Infrastructure/environments/${{ inputs.environment }}
+      env:
+        LOCK: ${{ inputs.lock }}
+      run: |
+        # The full plan is kept out of the log: it contains settings and personal values.
+        if ! terraform plan -input=false -no-color -lock="$LOCK" -lock-timeout=5m -out=tfplan > plan.log 2>&1; then
+          echo "::error::terraform plan failed"
+          sed -n '/Error: /,$p' plan.log | grep . || tail -n 40 plan.log
+          exit 1
+        fi
+        rm -f plan.log
+
+    - name: Summarise the plan
+      id: summary
+      shell: bash
+      working-directory: Infrastructure/environments/${{ inputs.environment }}
+      env:
+        ENVIRONMENT: ${{ inputs.environment }}
+        SCRIPT: ${{ github.action_path }}/summarize_plan.py
+      run: terraform show -json tfplan | python3 "$SCRIPT" "$ENVIRONMENT"

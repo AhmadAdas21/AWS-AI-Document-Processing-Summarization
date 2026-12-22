@@ -1,0 +1,126 @@
+name: Deploy
+
+# main -> CI -> apply dev -> plan prod -> approval -> apply prod.
+# Configure the dev and prod GitHub environments first (see the README).
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# bash with -o pipefail, so a failing command is not hidden by a pipe.
+defaults:
+  run:
+    shell: bash
+
+# One deployment at a time; a newer push waits instead of cancelling.
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    name: Checks
+    uses: ./.github/workflows/ci.yml
+
+  deploy-dev:
+    name: Deploy dev
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: dev
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Plan
+        id: plan
+        uses: ./.github/actions/terraform-plan
+        with:
+          environment: dev
+          role-to-assume: ${{ vars.AWS_DEV_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'eu-central-1' }}
+          state-bucket: ${{ vars.TF_STATE_BUCKET }}
+          tfvars: ${{ secrets.DEV_TFVARS }}
+
+      - name: Apply
+        if: steps.plan.outputs.has-changes == 'true'
+        working-directory: Infrastructure/environments/dev
+        # Resource IDs and outputs are left out of the public log.
+        run: terraform apply -input=false -no-color tfplan | sed -E -e 's/ \[id=[^]]*\]//' -e '/^Outputs:/,$d'
+
+  plan-prod:
+    name: Plan prod
+    needs: deploy-dev
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      has-changes: ${{ steps.plan.outputs.has-changes }}
+      changes-sha: ${{ steps.plan.outputs.changes-sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Plan
+        id: plan
+        uses: ./.github/actions/terraform-plan
+        with:
+          environment: prod
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'eu-central-1' }}
+          state-bucket: ${{ vars.TF_STATE_BUCKET }}
+          tfvars: ${{ secrets.PROD_TFVARS }}
+          lock: "false"
+
+  deploy-prod:
+    name: Deploy prod
+    needs: plan-prod
+    if: needs.plan-prod.outputs.has-changes == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Waits here for a required reviewer, who reads the "Plan prod" summary first.
+    environment: prod
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Plan
+        id: plan
+        uses: ./.github/actions/terraform-plan
+        with:
+          environment: prod
+          role-to-assume: ${{ vars.AWS_PROD_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'eu-central-1' }}
+          state-bucket: ${{ vars.TF_STATE_BUCKET }}
+          tfvars: ${{ secrets.PROD_TFVARS }}
+
+      - name: Check that the plan is the one that was reviewed
+        env:
+          REVIEWED: ${{ needs.plan-prod.outputs.changes-sha }}
+          CURRENT: ${{ steps.plan.outputs.changes-sha }}
+        run: |
+          if [ "$REVIEWED" != "$CURRENT" ]; then
+            echo "::error::The prod plan changed after it was reviewed. Run the workflow again and review the new plan."
+            exit 1
+          fi
+
+      - name: Apply
+        working-directory: Infrastructure/environments/prod
+        run: terraform apply -input=false -no-color tfplan | sed -E -e 's/ \[id=[^]]*\]//' -e '/^Outputs:/,$d'
