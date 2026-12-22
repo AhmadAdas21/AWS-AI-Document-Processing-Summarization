@@ -26,10 +26,11 @@ locals {
 
 # One package of src/ shared by both functions.
 data "archive_file" "lambda" {
-  type        = "zip"
-  source_dir  = var.source_dir
-  output_path = var.package_output_path
-  excludes    = ["**/__pycache__/**", "**/*.pyc"]
+  type             = "zip"
+  source_dir       = var.source_dir
+  output_path      = var.package_output_path
+  output_file_mode = "0644" # same zip, and hash, on Windows and Linux
+  excludes         = ["**/__pycache__/**", "**/*.pyc"]
 }
 
 data "aws_iam_policy_document" "assume_lambda" {
