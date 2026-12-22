@@ -225,3 +225,8 @@ __marimo__/
 *.tfvars.json
 *.tfplan
 crash.log
+tfplan
+
+# Terraform build artifacts and local backend settings
+.build/
+backend.hcl

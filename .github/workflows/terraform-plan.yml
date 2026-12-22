@@ -1,0 +1,53 @@
+name: Terraform plan
+
+# Read-only plans of dev and prod for pull requests into main. The list of
+# changes appears in the run summary.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "Infrastructure/**"
+      - "src/**"
+      - "scripts/**"
+      - "requirements-lambda.txt"
+      - ".github/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terraform-plan-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: Plan (${{ matrix.environment }})
+    # Forks and Dependabot get no AWS access.
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - environment: dev
+            tfvars-secret: DEV_TFVARS
+          - environment: prod
+            tfvars-secret: PROD_TFVARS
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Plan
+        uses: ./.github/actions/terraform-plan
+        with:
+          environment: ${{ matrix.environment }}
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'eu-central-1' }}
+          state-bucket: ${{ vars.TF_STATE_BUCKET }}
+          tfvars: ${{ secrets[matrix.tfvars-secret] }}
+          lock: "false"
